@@ -1,0 +1,147 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,microtype,amsmath,booktabs,graphicx,xcolor,tikz,caption,enumitem}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\usetikzlibrary{arrows.meta,positioning}
+\setlist{itemsep=1pt,topsep=3pt}
+\captionsetup{font=small,labelfont=bf}
+\title{RFD-Bench: A Small Counterfactual Benchmark for Robot Failure Diagnosis,\\and Why Its First Two Versions Are Too Easy}
+\author{Punya Malaiya Jain}
+\date{November 2026}
+\begin{document}
+\maketitle
+\begin{abstract}
+When a robot fails, someone has to work out \emph{why}: was the object misdetected, did the grasp slip, was the payload too heavy, or does the log simply not contain enough information to say? We present RFD-Bench, a benchmark that asks a model to read a failed robot episode, pick the primary cause from a fixed option list (including an explicit ``insufficient evidence'' option), and, in v0, name the earliest step at which the episode went wrong. RFD-Bench has two versions. v0 (288 episodes, 216 public) renders scripted kinematic pick-and-place traces as text, with 128 counterfactual twin pairs that share noise and red herrings and differ only in the injected cause. v1 (144 episodes) replaces the scripted traces with MuJoCo planar-push simulations in which every label is checked causally: the nominal scene must succeed, the faulted run must fail, repairing only the primary fault must restore success, and removing only a distractor fault must not. All 144 v1 episodes pass every applicable check. We report option-only, missingness, and evidence-swap probes, and rule and feature baselines. The headline finding is negative: a hand-written rule reader gets 0.906 accuracy on v0 and 0.922 on v1, and a gradient-boosted model over telemetry features gets 0.969 on v1. Small local LLMs (Qwen2.5-0.5B/1.5B) are near chance on v0, but that reflects weak instruction following rather than task difficulty. We document the remaining leaks (abstain-row length, imperfectly indistinguishable abstain twins, cause-correlated onset times) so that later versions can fix them. Code: \url{https://github.com/Punyajain-cmd/rfd-bench}; data: \url{https://huggingface.co/datasets/punyajain/rfd-bench-v0} and \url{https://huggingface.co/datasets/punyajain/rfd-bench-v1}.
+\end{abstract}
+
+\section{Introduction}
+Language-model-based robot stacks increasingly plan in text \citep{ahn2022saycan,liang2022cap}, and the same models are now being asked to \emph{explain} failures from logs, videos, and telemetry \citep{liu2023reflect,duan2024aha,robofac2025}. Failure diagnosis is a useful test of grounded reasoning because a correct answer has to be supported by specific evidence (a force spike, a detection dip, a stalled block) and has to reject plausible alternatives that the same evidence rules out. It also has an honest ``I don't know'' answer: if telemetry dropped out during the fault window, a careful diagnostician should abstain.
+
+Existing failure-reasoning datasets are mostly large and video-centric, with labels assigned at generation time \citep{duan2024aha,robofac2025}. Such labels say which fault was \emph{injected}, not which fault \emph{caused} the failure. When several perturbations are present, the two can differ. RFD-Bench is a deliberately small, text-first benchmark built around two design ideas:
+\begin{enumerate}
+\item \textbf{Counterfactual twins.} Episodes come in pairs that share the scene, noise seed, and red herrings and differ only in the injected cause, in the spirit of contrast sets and counterfactually augmented data \citep{gardner2020contrast,kaushik2019cad}. A model that keys on scene-level cues cannot get both twins right.
+\item \textbf{Causal label checks} (v1). Every label is verified by re-simulation with targeted interventions, so the gold answer is the fault whose removal restores success.
+\end{enumerate}
+
+Our contributions are: (i) two benchmark versions with schema, splits, held-out private test sets, and a sha256 manifest proving the private split was fixed before release; (ii) a probe suite that measures how far shortcuts (option text, length, missingness, gold-step position) get; (iii) rule, feature, and small-LLM baselines; and (iv) an explicit account of why both versions are currently too easy. We think (iv) is the most useful part: it gives a concrete list of what a harder v1.1 has to change.
+
+\section{Related Work}
+\paragraph{Robot failure explanation.} REFLECT \citep{liu2023reflect} summarises multisensory robot experience into a hierarchical text record and asks an LLM to explain and correct failures. AHA \citep{duan2024aha} fine-tunes a vision-language model to detect and reason about manipulation failures, using procedurally perturbed demonstrations. RoboFAC \citep{robofac2025} builds a large failure-centric video QA dataset (9{,}440 erroneous trajectories) with a three-level failure taxonomy and uses a trained model as an external supervisor for a VLA policy. RFD-Bench is much smaller. It differs in two ways: labels are checked causally by intervention rather than taken from the generator, and abstention is a first-class, scored answer.
+
+\paragraph{Shortcuts and artifacts.} Hypothesis-only and annotation-artifact studies \citep{gururangan2018artifacts,poliak2018hypothesis} showed that benchmarks can often be solved without reading the evidence. We borrow their method: we fit option-only, length-only, and missingness-only probes, and we run a rule reader on blank and swapped evidence.
+
+\paragraph{Scoring with abstention.} We score $+1$ for a correct answer, $-1$ for a wrong one, and $0$ for abstaining, similar in spirit to the AA-Omniscience index \citep{jackson2025omniscience}. We call this the \emph{Omni} score. It rewards a model that abstains instead of guessing.
+
+\section{RFD-Bench v0: Scripted Kinematic Pick-and-Place}
+\paragraph{Episodes.} Each v0 row is one failed tabletop pick-and-place episode from a scripted kinematic generator (no physics engine, no images, fixed seed). The rendered evidence contains the instruction, an explicit success contract, a planner log, and a 16-step table with end-effector pose, gripper width and force, detector label and confidence, object position and vertical velocity, contact force, maximum joint-limit ratio, and a free-text note. The model is shown five natural-language options and must return the option letter and the earliest faulty step $t$.
+
+\paragraph{Labels and red herrings.} There are eight causes (perception miss, grasp slip, wrong object, collision, joint limit, instruction misread, simulator contact artifact, timeout) plus \emph{insufficient evidence}. Every episode carries the same four red herrings: a benign detection dip (confidence 0.50--0.62), a benign contact at placement (6--12\,N), a high but legal joint ratio (0.86--0.93), and a controller-overrun note. In the 32 abstain rows, a telemetry dropout covers the fault window. To stop ``dropout means abstain'' from working as a rule, half of the answerable rows also get a late dropout after the fault.
+
+\paragraph{Splits and release.} v0 has 288 rows: 128 scenes $\times$ 2 counterfactual causes plus 32 abstain rows. Twins never cross splits. The public splits are train 117, validation 43, and test 56; a further 72 rows form a private test split. The Hugging Face release contains the 216 public rows, aggregate probe and baseline outputs, and a manifest of (id, sha256 of episode text) for the 72 private rows, with no private text. Gold-option positions are balanced across the five slots (57--58 each), and labels have 30--35 rows per class. The validator reports 0 errors.
+
+\section{RFD-Bench v1: MuJoCo Planar Push with Causal Checks}
+\paragraph{Task.} v1 uses MuJoCo 3.17.0 \citep{todorov2012mujoco} (timestep 0.002\,s, implicit-fast integrator). A force-limited, position-servoed paddle on two slide joints pushes a free box toward a goal disc. Episodes last 4.0\,s and are observed at 10\,Hz (40 samples). The success contract (goal tolerance, yaw limit, start time, ramp) appears in every prompt. Four $240{\times}160$ top-camera frames are rendered at samples 0, 13, 26, and 39 (Figure~\ref{fig:frames}).
+
+\paragraph{Causes as physical interventions.} We use only causes that the simulator actually supports, each applied as an intervention on a shared base scene: \emph{low friction} (block and floor friction $\times 0.07$, so the block coasts past the goal), \emph{heavy payload} (mass $\times 15$, so the push stalls at the force limit), \emph{weak actuator} (force limit $\times 0.15$), \emph{hidden obstacle} (an unmodelled wall halfway along the path), and \emph{encoder bias} (+5\,cm reading, so the servo stops short). There are also \emph{no failure} controls and \emph{insufficient evidence}. In 75\% of episodes a sub-threshold secondary fault (friction, actuator, or encoder at 0.25 magnitude) is added as a distractor.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=4mm and 6mm,box/.style={draw,rounded corners,align=center,font=\footnotesize,minimum height=8mm,fill=gray!8}]
+\node[box] (n) {nominal scene\\must \textbf{succeed}};
+\node[box,right=of n] (f) {primary + distractor\\must \textbf{fail}};
+\node[box,right=of f] (r) {remove primary only\\must \textbf{succeed}};
+\node[box,right=of r] (d) {remove distractor only\\must still \textbf{fail}};
+\draw[-{Latex}] (n)--(f); \draw[-{Latex}] (f)--(r); \draw[-{Latex}] (r)--(d);
+\node[box,below=of f,xshift=22mm,fill=green!8] (o) {label kept only if all applicable checks pass;\\onset $t^\ast$ = first sample where faulted run and primary-repaired twin differ on a \emph{visible} channel};
+\end{tikzpicture}
+\caption{v1 causal labelling. Every episode is re-simulated under targeted interventions. Controls (no failure, with a distractor) must succeed.}
+\label{fig:checks}
+\end{figure}
+
+\paragraph{Causal labelling.} Every episode is re-simulated under the checks in Figure~\ref{fig:checks}. All 144 episodes pass every applicable check: nominal success 144/144, control success 18/18, faulted failure 126/126, primary repair succeeds 126/126, and removing only the distractor still fails in 101/101 episodes that carry a distractor. The earliest observable failure step is defined as the first sample at which the faulted run and its primary-repaired twin differ on a visible channel.
+
+\paragraph{Evidence and missingness.} Every row has the same 8 columns $\times$ 40 samples and about 80 NA cells, drawn from one of three masks: (A) encoder and force missing, (B) camera missing before sample 27, or (C) contacts missing. Abstain rows are the heavy-payload and weak-actuator twins of the same base scene under mask A, where the evidence that separates those two causes (force and encoder) is missing. Mask A also appears on 26 answerable rows, so mask identity alone does not mean abstain. NA counts per class are 80.0--80.6 on average.
+
+\paragraph{Splits.} Nine scene families (block size $\times$ goal distance) $\times$ 2 bases $\times$ 8 episodes gives 144 rows. Splits are by family: train 4 families (64 rows), validation 1 (16), public test 2 (32), and private test 2 (32). No group or family is shared across splits. Each model sees seven options, and gold positions are balanced (20--21 per slot).
+
+\begin{figure}[t]\centering\includegraphics[width=\linewidth]{figures/frames.pdf}
+\caption{Top-camera frames from one public v1 validation episode, at the four rendered samples. The label is not shown here.}\label{fig:frames}\end{figure}
+
+\section{Probes and Baselines}
+\paragraph{Protocol.} Probes are fit on train+validation and evaluated on the test splits. For v0 we report on all 128 test rows (56 public + 72 private); for v1 on all 64 test rows (32 + 32). Accuracy, the Omni score, and a cause-and-step metric (exact cause and step on answerable rows in v0; step within $\pm 1$ in v1) are computed with the released scorer. For LLMs we report two parsers. \emph{Strict} requires exactly ``\texttt{<letter>, t=<int>}'' and counts anything else as wrong; \emph{lenient} takes the first standalone option letter, falls back to option-text matching, and maps unparseable replies to abstain.
+
+\begin{table}[t]\centering\footnotesize
+\caption{Shortcut probes. Chance is 0.200 (v0, 5 options) and 0.143 (v1, 7 options). The rows in bold are the leaks discussed in \S\ref{sec:limits}.}\label{tab:probes}
+\begin{tabular}{llr}\toprule
+version & probe & result \\\midrule
+v0 & option-only TF-IDF LR (gold index) & 0.211 \\
+v0 & option-only gradient boosting (length, position, overlap) & 0.188 \\
+v0 & always longest / always shortest option & 0.125 / 0.227 \\
+v0 & label from instruction only (TF-IDF LR) & 0.102 \\
+v0 & evidence bag-of-words TF-IDF LR (reference, reads the log) & 0.219 \\
+v0 & \textbf{length probe, abstain vs.\ not} (majority $\approx$ 0.875) & \textbf{0.914} \\\midrule
+v1 & options-only TF-IDF LR (gold index), public / private & 0.125 / 0.125 \\
+v1 & length/missingness GB, abstain vs.\ not (majority 0.75), pub / priv & 0.781 / 0.750 \\
+v1 & length/missingness GB, 7-way label, pub / priv & 0.344 / 0.406 \\
+v1 & \textbf{gold-step-only GB $\rightarrow$ cause} (oracle-step upper bound, $n{=}40$) & \textbf{0.375} \\
+v1 & \textbf{telemetry-feature GB, full evidence}, pub / priv & \textbf{0.969 / 0.969} \\
+v1 & \textbf{abstain twins: leave-group-out LR recovers hidden cause} (chance 0.5) & \textbf{0.722} \\\bottomrule
+\end{tabular}\end{table}
+
+\begin{table}[t]\centering\footnotesize
+\caption{Baselines on the test splits. Omni: $+1$ correct, $-1$ wrong, $0$ abstain. LLM rows use greedy decoding with at most 12 new tokens; ``full'' shows the log, ``blank'' shows only the instruction. $^\dagger$66/128 replies unparsed; $^\ddagger$128/128 unparsed.}\label{tab:base}
+\begin{tabular}{lllrrr}\toprule
+version & system & parser & acc & Omni & cause+step \\\midrule
+v0 & uniform random & -- & 0.172 & $-0.461$ & 0.009 \\
+v0 & always abstain & -- & 0.125 & 0.125 & 0.000 \\
+v0 & rule reader & -- & \textbf{0.906} & \textbf{0.812} & \textbf{0.911} \\
+v0 & Qwen2.5-0.5B-Instruct, full & lenient & 0.180 & $-0.641$ & 0.000 \\
+v0 & Qwen2.5-1.5B-Instruct, full & lenient & 0.203 & $-0.414$ & 0.000 \\
+v0 & Qwen2.5-1.5B-Instruct, blank & lenient & 0.117 & 0.062 & 0.000 \\
+v0 & Qwen2.5-1.5B-Instruct, full & strict$^\dagger$ & 0.078 & $-0.695$ & 0.000 \\
+v0 & Qwen2.5-0.5B-Instruct, full & strict$^\ddagger$ & 0.000 & $-1.000$ & 0.000 \\\midrule
+v1 & uniform random & -- & 0.156 & $-0.594$ & 0.021 \\
+v1 & always abstain & -- & 0.250 & 0.250 & 0.000 \\
+v1 & rule, full evidence & -- & \textbf{0.922} & \textbf{0.859} & 0.271 \\
+v1 & rule, blank evidence & -- & 0.250 & 0.250 & 0.000 \\
+v1 & rule, evidence swapped from another row & -- & 0.141 & $-0.578$ & 0.000 \\\bottomrule
+\end{tabular}\end{table}
+
+\paragraph{Results.} Tables~\ref{tab:probes} and~\ref{tab:base} and Figure~\ref{fig:base} summarise the results. Three findings stand out.
+
+\emph{Option text alone does not solve it.} Option-only probes are at or below chance in both versions (0.211 and 0.188 against 0.200 in v0; 0.125 against 0.143 in v1), and the v1 rule reader collapses to the always-abstain score on blank evidence and to below chance on swapped evidence. The benchmarks therefore require reading the episode.
+
+\emph{But reading carefully is enough.} A hand-written rule reader reaches 0.906 accuracy and 0.812 Omni on v0, gets both twins right in 56/56 test pairs, and recovers cause and step on 0.911 of answerable rows. On v1, the rule reader reaches 0.922 accuracy (0.896 on answerable rows, abstain recall 1.000, Omni 0.859). A gradient-boosted classifier over telemetry features reaches 0.969 on both v1 test splits. The rule's errors are concentrated in hidden obstacles mistaken for heavy payloads (3 of 8). Its step localisation within $\pm 1$ is only 0.271, so onset timing is the one part of v1 that rules do not trivially solve.
+
+\emph{Small LLMs fail on format, not reasoning.} Qwen2.5-0.5B and 1.5B Instruct \citep{qwen2025qwen25} are near chance under the lenient parser (0.180 and 0.203 with the full log), and under the strict parser 0.5B never produces a parseable answer. The 1.5B model's blank-evidence run gets a slightly positive Omni (0.062) because lenient parsing turns its unparseable replies into abstentions. These numbers measure instruction following at small scale. They say nothing about whether capable models can diagnose failures. No v1 LLM run was performed.
+
+\begin{figure}[t]\centering\includegraphics[width=\linewidth]{figures/baselines.pdf}
+\caption{Accuracy and Omni score of baselines. *The telemetry gradient-boosting model is a trained probe with no abstention-aware Omni score reported.}\label{fig:base}\end{figure}
+
+\section{Known Limitations: Why RFD-Bench Is Too Easy}\label{sec:limits}
+We list these openly because they decide whether the benchmark measures anything useful.
+\begin{enumerate}
+\item \textbf{Too easy for rules and features.} A rule reader gets 0.906 (v0) and 0.922 (v1), and a feature model 0.969 (v1). The current tasks measure careful reading of telemetry, not deep physical reasoning. A strong LLM score on v0 or v1 would therefore not be evidence of diagnostic skill.
+\item \textbf{Abstention leaks.} On v0, a length-only probe separates abstain from answerable rows with 0.914 accuracy against a majority rate of about 0.875. On v1, the heavy-payload and weak-actuator abstain twins are not perfectly indistinguishable: under weak actuation the block still creeps (median displacement 0.0089\,m vs.\ 0.0017\,m for heavy payload), and a leave-group-out logistic regression on displacement and contact fraction recovers the hidden cause 72.2\% of the time (chance 50\%). An abstain label is only honest if the evidence really is insufficient. Here it is partly sufficient.
+\item \textbf{Timing is cause-correlated.} Encoder-bias onset is always $t{=}0$, which is physically correct for a constant offset, but it means onset time leaks the cause. An oracle-step-only probe reaches 0.375 against a chance of 1/6.
+\item \textbf{Vision reveals one cause.} The rendered frames show the obstacle and the goal, so the vision track trivially reveals \emph{hidden obstacle}. Frames do not reveal mass or force.
+\item \textbf{Ambiguity in the label set (v0).} v0 labels come from the generator. The causal checks were only added in v1, so v0's \emph{simulator contact artifact} and \emph{collision} classes, for example, are defined by the script rather than verified by intervention.
+\item \textbf{Scope.} Single primary cause, one task type per version, 288 and 144 rows, one author, synthetic data only. Per-class test cells have 4--12 rows, so small differences between models are not resolvable.
+\item \textbf{Weak model coverage.} Only two small local LLMs were evaluated, only on v0. We make no capability claims about frontier models.
+\end{enumerate}
+
+\section{Toward a Harder v1.1}
+The limitations suggest specific fixes, none of which have been implemented yet. (i) Make abstain twins indistinguishable by construction, for example by matching block displacement between the heavy and weak twins, or by choosing masks that hide every separating channel, and re-run the leave-group-out check until it is at chance. (ii) Randomise fault onset (ramped or delayed encoder drift) so that onset time no longer encodes the cause. (iii) Add multi-cause episodes in which the causal checks decide which of two active faults is primary. (iv) Hide obstacles from the camera, or add visual decoys. (v) Require numeric reasoning: for example, have the separating evidence be the ratio of commanded to achieved acceleration rather than a single thresholded channel. (vi) Evaluate capable LLMs and VLMs on the public test split, with strict and lenient parsing reported separately. Re-running the probe suite on each revision is the acceptance test; the benchmark is ready when the rule reader and the feature model fall well below a strong model.
+
+\section{Conclusion}
+RFD-Bench contributes counterfactual twin episodes, intervention-checked labels, explicit scored abstention, and a held-out private split with a public hash manifest. Its current versions are too easy: a rule reader solves more than 90\% of both, and a feature model 97\% of v1. We release both versions with that warning attached; v1.1 should fix the leaks listed above before RFD-Bench is used to rank capable models.
+
+\paragraph{Availability.} v0: \url{https://huggingface.co/datasets/punyajain/rfd-bench-v0} (CC-BY-4.0; 216 public rows plus aggregate results and the private-split hash manifest; commit 33f136b). v1: \url{https://huggingface.co/datasets/punyajain/rfd-bench-v1} (public splits and frames; the private test split is withheld). Code: \url{https://github.com/Punyajain-cmd/rfd-bench}.
+
+\paragraph{Disclosure.} The generators, simulations, probes, and baselines were built, and this paper was drafted, with substantial help from AI agents working under the author's direction. The author checked the numbers against the released output files and takes responsibility for the content.
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+\end{document}

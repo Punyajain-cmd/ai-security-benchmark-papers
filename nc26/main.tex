@@ -1,0 +1,102 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,microtype,amsmath,booktabs,graphicx,xcolor,tikz,caption,enumitem}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\usetikzlibrary{arrows.meta,positioning}
+\setlist{itemsep=1pt,topsep=3pt}
+\captionsetup{font=small,labelfont=bf}
+\title{NC26: A Held-Out, Contrastive Failure-Diagnosis Set Where Frozen Encoders Sit at Chance and Open LLMs Spread from 0.53 to 0.91}
+\author{Punya Malaiya Jain}
+\date{November 2026}
+\begin{document}
+\maketitle
+\begin{abstract}
+Public benchmarks leak, and models trained on similar text can score well by matching wording rather than by reasoning. We describe NC26, a small held-out evaluation set for multi-domain failure diagnosis, built to separate the two. NC26 has 64 cases in 16 families across four domains (electrical, manufacturing/industrial, robotics, software/ML). Within a family, the four cases use an identical layout and identical answer options and change only numeric values, so a case can be solved only by doing the physics or arithmetic. Exactly one hypothesis is consistent with each case, and this is checked by code. Six frozen-encoder classifiers from our own EpiDebug line score 0.156--0.203 on hypothesis selection, against a chance level of 0.167 and simple shortcut baselines of 0.188--0.250, and none gets all four variants of any family right. Five open-weight LLMs evaluated with complete coverage score far higher: GLM-5.3-Flash 0.906, gpt-oss-120b 0.812, DeepSeek-V3.2 0.609, Qwen3-235B 0.578, and Llama-3.3-70B 0.531 (Mistral-Large: 0.567, but on only 30 of 64 cases). On the older public benchmark, possibly contaminated for recent models, three of these LLMs score 0.96--0.98. NC26 stays private: we release only aggregate scores and a domain-level description, so that it remains usable as a held-out test.
+\end{abstract}
+
+\section{Introduction}
+A failure-diagnosis item gives evidence about a failed system and asks which hypothesis explains it, which follow-up check would discriminate among the hypotheses, and which broad category the cause belongs to. Our earlier EpiDebug benchmark (1{,}815 rows, public on Hugging Face as \texttt{punyajain/epistemic-debugging-benchmark}) has two problems that affect any public test set. First, it has been public with gold labels since 16 October 2026, so any model trained or retrieving after that date may have seen the answers \citep{sainz2023contamination,zhang2024gsm1k}. Second, a classifier can do well on it by matching surface wording: a context-free ``most central option'' baseline already reaches 0.327 on its clean core, and option-only shortcuts are a known hazard in multiple-choice evaluation \citep{gururangan2018artifacts,poliak2018hypothesis}.
+
+NC26 addresses both. It was written after the public release, is held out from every training set, and is \emph{contrastive}: within a family only the numbers change, in the spirit of contrast sets \citep{gardner2020contrast} and of the templated numeric perturbations in GSM-Symbolic \citep{mirzadeh2024gsmsymbolic}. Its value depends on staying private, so this paper describes the construction at the level of principles and domains and reports only aggregate results. We do not publish cases, family-level answer keys, or generation parameters.
+
+\section{Construction}
+\paragraph{Families and variants.} NC26 has 16 families, four in each of four domains: electrical, manufacturing/industrial, robotics, and software/ML. Each family is a hand-written parametric generator rather than LLM-generated text. A generator defines six candidate hypotheses, a parameterised evidence template, a derivation of the physical or numerical quantities, a consistency test for each hypothesis, a causal explanation of the gold answer, and an argument against each wrong option. Each family yields four siblings with identical layout and answer options; only numeric values change, and the gold answer varies across siblings.
+
+\paragraph{Exactly one correct answer.} For every case, re-evaluating every hypothesis's consistency test from the case parameters yields a single passing hypothesis, and that hypothesis is the gold. This is checked in code at build time and again by the validator.
+
+\paragraph{Misleading cues.} Cases include human-opinion cues whose reliability is controlled so that neither trusting nor distrusting them is a shortcut, and several families are built so that the ``obvious'' cause is wrong.
+
+\paragraph{Follow-ups.} Each case has three follow-up options. The gold is the check that discriminates the true cause from the remaining contenders; the distractors are plausible but less informative checks, chosen so that word-overlap and length ranks are balanced across the batch.
+
+\paragraph{Debiasing and checks.} Gold positions are balanced with a seeded shuffle (six hypothesis slots, three follow-up slots). Formatting tells (punctuation in hypotheses, length differences between distractors, variant-specific wording) are normalised. The validator checks the schema against the public benchmark's field set; option, gold, and answer-key consistency; that the blind file leaks no gold fields; balance tables; surface baselines; overlap with the public benchmark, all internal splits, and all adversarial sets (word 5-gram containment, TF-IDF cosine, and MiniLM cosine); and scans for injection patterns and banned strings. Before NC26 was used, the training pipeline for our own models gained a loader assertion that refuses any NC26 row. A separate exclusion check found 0 id or group overlap and 0 shared 8-grams between NC26 and the expanded training set.
+
+\section{Evaluation Protocol}
+\paragraph{Metrics.} We report hypothesis accuracy (headline; six options, chance 0.167), follow-up accuracy (three options, chance 0.333), cause-category accuracy, and the number of families with all four variants correct. Because siblings are near-duplicates in wording, family-level scoring guards against over-counting a single insight four times. We give Wilson 95\% intervals and, for paired comparisons, exact McNemar tests \citep{mcnemar1947} plus a family-cluster bootstrap that resamples the 16 families (10{,}000 resamples). With $n{=}64$, differences below about 25 percentage points are treated as unresolved.
+
+\paragraph{Own models.} Six frozen-encoder classifiers from the EpiDebug line: v6 and v8heuroff (MiniLM-L6 \citep{wang2020minilm} with trained heads) and four v17 variants trained on an expanded, leak-cleaned set (MiniLM or bge-base \citep{xiao2023cpack} encoders, with and without stronger adversarial weighting). All run locally on CPU.
+
+\paragraph{Open-weight LLMs.} GLM-5.3-Flash, gpt-oss-120b \citep{openai2025gptoss}, DeepSeek-V3.2 \citep{deepseek2025v32}, Qwen3-235B-A22B-Instruct-2507 \citep{yang2025qwen3}, Llama-3.3-70B-Instruct \citep{grattafiori2024llama3}, and Mistral-Large-2512, all queried through one API router at temperature 0 with the same prompt. The prompt contains the evidence, priors, tabular statistics, and options in stored order; domain and difficulty labels are omitted because difficulty partly reveals the cause. Total billed cost was \$0.2007. The run stopped when free credit ran out: Mistral-Large completed 30 of 64 cases, and two further models (DeepSeek-R1, Kimi-K2.6) returned no scored rows. Unrun rows are excluded from the denominator rather than scored as wrong. No closed models were evaluated.
+
+\section{Results}
+\begin{table}[t]\centering\footnotesize
+\caption{NC26 aggregate results ($n{=}64$, 16 families $\times$ 4). Wilson 95\% intervals. ``All-4'': families with every variant correct (/16).}\label{tab:main}
+\begin{tabular}{lrrrrr}\toprule
+model & hypothesis & 95\% CI & follow-up & cause acc & all-4 \\\midrule
+\emph{chance} & 0.167 & & 0.333 & 0.25 & \\
+\emph{shortest option} & 0.188 & & 0.438 & & \\
+\emph{longest option} & 0.234 & & 0.297 & & \\
+\emph{Jaccard overlap with evidence} & 0.250 & & 0.344 & & \\\midrule
+v6 & 0.156 (10/64) & [.087, .264] & 0.312 & 0.234 & 0 \\
+v8heuroff & 0.188 (12/64) & [.111, .300] & 0.375 & 0.266 & 0 \\
+v17mini & 0.188 (12/64) & [.111, .300] & 0.375 & 0.234 & 0 \\
+v17minirob & 0.172 (11/64) & [.099, .282] & 0.328 & 0.250 & 0 \\
+v17bge & 0.172 (11/64) & [.099, .282] & 0.359 & 0.281 & 0 \\
+v17bgerob & 0.203 (13/64) & [.123, .317] & 0.328 & 0.250 & 0 \\\midrule
+Llama-3.3-70B-Instruct & 0.531 (34/64) & [.411, .648] & 0.734 & 0.312 & 2 \\
+Qwen3-235B-A22B-Instruct-2507 & 0.578 (37/64) & [.456, .691] & 0.688 & 0.406 & 2 \\
+DeepSeek-V3.2 & 0.609 (39/64) & [.487, .719] & 0.766 & 0.344 & 1 \\
+gpt-oss-120b & 0.812 (52/64) & [.700, .889] & 0.859 & 0.531 & 8 \\
+GLM-5.3-Flash & \textbf{0.906} (58/64) & [.810, .956] & 0.906 & 0.641 & 11 \\\midrule
+Mistral-Large-2512 (30/64 only) & 0.567 (17/30) & [.392, .726] & 0.733 & 0.367 & 1$^\dagger$ \\\bottomrule
+\multicolumn{6}{l}{$^\dagger$On scored families only. Not comparable to full-coverage rows.}
+\end{tabular}\end{table}
+
+\begin{figure}[t]\centering\includegraphics[width=\linewidth]{figures/nc26_hyp.pdf}
+\caption{NC26 hypothesis accuracy with Wilson 95\% intervals. Blue: own frozen-encoder models. Orange: open-weight LLMs (full coverage).}\label{fig:hyp}\end{figure}
+
+\paragraph{Frozen encoders are at chance.} All six of our classifiers score 0.156--0.203 on hypothesis selection (Table~\ref{tab:main}, Figure~\ref{fig:hyp}). That is at chance (0.167) and at or below the shortcut baselines (shortest 0.188, longest 0.234, Jaccard 0.250). Pairwise differences among them are not significant; for example, v17bgerob vs.\ v17minirob is 9/7 ($p{=}0.80$). None of them gets all four variants of any family right. On follow-up selection they score 0.312--0.375, below the shortest-option shortcut (0.438). This is the intended behaviour: when siblings differ only in their numbers, a model that maps wording to an answer must give the same answer for all four siblings, and so can be right on at most one.
+
+\paragraph{Open LLMs separate clearly.} Every full-coverage LLM beats every own model by a wide margin. Against v6, McNemar cells range from 5/29 (Llama-3.3-70B) to 1/49 (GLM-5.3-Flash), all with $p \le 0.0001$. The family-cluster bootstrap intervals for the paired difference exclude zero in every case (for example, v6 minus GLM: $[-0.844, -0.641]$). v17minirob gets no item right that GLM-5.3-Flash or gpt-oss-120b gets wrong. Among the LLMs there are two tiers. GLM-5.3-Flash (0.906; 11/16 families all-4) and gpt-oss-120b (0.812; 8/16) form the top tier. DeepSeek-V3.2, Qwen3-235B, and Llama-3.3-70B cluster at 0.53--0.61 with 1--2 families solved. Differences inside a tier, including GLM vs.\ gpt-oss, are below the roughly 25-point resolution of a 64-case set and should not be read as rankings.
+
+\paragraph{Cause lags hypothesis.} For every LLM, cause-category accuracy is well below hypothesis accuracy (GLM 0.641 vs.\ 0.906; gpt-oss 0.531 vs.\ 0.812). Refusals and parse failures were 0 on every complete run, so the gap is not a formatting problem. The remaining gap is confusion between cause categories, most often toward the instrumentation-artifact or material-flaw categories.
+
+\begin{figure}[t]\centering\includegraphics[width=0.66\linewidth]{figures/nc26_domain.pdf}
+\caption{Hypothesis accuracy by domain (correct out of 16). Per-domain 95\% intervals are about $\pm 24$ points.}\label{fig:dom}\end{figure}
+
+\paragraph{By domain.} Figure~\ref{fig:dom} breaks hypothesis accuracy down by domain. GLM-5.3-Flash gets 13--16 of 16 in every domain. Robotics is the lowest domain for DeepSeek-V3.2, Qwen3-235B, and Llama-3.3-70B (6--8/16), and manufacturing/industrial is the lowest for GLM-5.3-Flash and gpt-oss-120b (13 and 11/16). Own models stay at 1--5/16 everywhere. With 16 cases per domain, none of these domain differences is resolvable.
+
+\paragraph{Contrast with the public benchmark.} On the public benchmark's clean core ($n{=}220$), gpt-oss-120b scores 0.977, Qwen3-235B 0.968, and DeepSeek-V3.2 0.964, compared with 0.812, 0.578, and 0.609 on NC26. Our best own model scores 0.491 on the clean core and 0.172 on NC26. The public set has been available with gold labels since 16 October 2026, so the clean-core LLM scores may be inflated by contamination. The two sets also differ in construction (NC26 is contrastive and numeric), so the gap cannot be attributed to contamination alone. What the comparison does show is that a near-ceiling score on the public set does not imply a near-ceiling score on fresh, numerically contrastive cases.
+
+\section{Limitations}
+\begin{enumerate}
+\item \textbf{Small $n$.} 64 cases, 16 families, and 16 per domain. Overall 95\% intervals are about $\pm 12$ points, and per-domain intervals about $\pm 24$. Only large gaps are interpretable.
+\item \textbf{Single author, synthetic.} All 16 families were written under one author's direction by an AI agent using hand-coded generators; no outside specialist reviewed them. The constants and component figures are plausible but simplified.
+\item \textbf{Residual shortcuts.} Some surface signal remains: the measured hypothesis shortcut baselines reach 0.188--0.250 against 0.167 chance, a style-based shortcut could plausibly reach about 0.25, and the shortest-follow-up baseline is 0.438 against 0.333 chance. We do not describe these shortcuts in more detail, to avoid making them easier to exploit.
+\item \textbf{Near-duplicate siblings.} Within-family wording is nearly identical, so per-case accuracy overstates the effective sample size. We report family-level ``all-4'' counts and a family-cluster bootstrap for this reason.
+\item \textbf{Follow-up validity.} The follow-up options were reviewed by design rather than validated by simulation, and some distractor checks may be judged partly informative.
+\item \textbf{Incomplete model coverage.} Mistral-Large covers 30/64 cases, two models have no scored rows, and no closed frontier models were evaluated. We make no claim about how closed models would score.
+\item \textbf{Privacy limits reproducibility.} Because the set is private, others cannot rerun these numbers directly. We consider this the price of a test set that stays held out. The cost of a single full-coverage run is small (\$0.2007 for the whole battery above), so evaluation on request is practical.
+\end{enumerate}
+
+\section{Conclusion}
+NC26 is a small, private, contrastive failure-diagnosis set. On it, frozen-encoder classifiers that score up to 0.491 on a public benchmark fall to chance, while open LLMs spread from 0.53 to 0.91. Its usefulness depends on two properties we intend to keep: it stays private, and only aggregates are reported. The next steps are to finish the incomplete LLM runs, add closed frontier models, test whether a small LLM fine-tuned with LoRA closes the gap from the encoder models, and build a second held-out batch with independently authored families.
+
+\paragraph{Availability.} Aggregate results only. NC26 cases, answer keys, and generation parameters are not released.
+
+\paragraph{Disclosure.} The case generators, evaluations, and this paper were produced with substantial help from AI agents working under the author's direction. All numbers come from the project's aggregate evaluation reports and were checked by the author, who takes responsibility for the content.
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+\end{document}

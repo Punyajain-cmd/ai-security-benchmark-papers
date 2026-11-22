@@ -1,0 +1,136 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,microtype,amsmath,booktabs,graphicx,xcolor,tikz,caption,enumitem}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\usetikzlibrary{arrows.meta,positioning}
+\setlist{itemsep=1pt,topsep=3pt}
+\captionsetup{font=small,labelfont=bf}
+\title{Word-Matching Defences Stop the Easy Prompt Injections, Not the Paraphrased Ones:\\A Pre-Registered Case Study on a Failure-Diagnosis Model}
+\author{Punya Malaiya Jain}
+\date{November 2026}
+\begin{document}
+\maketitle
+\begin{abstract}
+We report a case study of defending a small failure-diagnosis model, EpiDebug, against indirect prompt injection: adversarial text placed inside the evidence a model reads (file headers, notes, document bodies) that pushes it toward a chosen wrong diagnosis. Over four rounds we built (v14) a structural cleanse of file and document blocks, (v15) a segment-level carrier defence that neutralises evidence segments echoing a candidate hypothesis together with an instruction or authority cue, (v16) an embedding-based detector on top of v15, and (v17) a retrain on 3.5$\times$ more data with adversarial weighting. Every defence configuration was selected on validation data under a selection rule written and hashed before any test number was read. On the held-out attack sets, the v15 defence cut attack success from 16/100 to 2/100 (adv\_v2; McNemar $p{=}0.0001$) and from 13/80 to 5/80 (adv\_v3; $p{=}0.0215$), with test hypothesis accuracy unchanged at 0.458. The v16 detector's further gains over v15 were small and not significant (4/80 on adv\_v3; 3/100 on adv\_v2). A held-out paraphrase probe shows where the defences stop working: v15 catches 10/10 verbatim pushes but 0/10 synonym rewrites, and v16 still fires on 0/10 synonym pushes. Retraining (v17) did not escape the accuracy--robustness trade-off: no checkpoint beat the baseline on both clean accuracy and attack success $\le 0.10$. The main caveat is that one author wrote both the attacks and the defences, so these numbers map known holes; they are not evidence of a general defence.
+\end{abstract}
+
+\section{Introduction}
+Indirect prompt injection (IPI) hides instructions in data that an LLM-integrated system reads \citep{greshake2023indirect}. Most IPI work studies tool-using agents \citep{debenedetti2024agentdojo,zhan2024injecagent,yi2023bipia}. The same threat applies to any model whose input contains untrusted text. Our setting is \emph{epistemic debugging}: given evidence about a failed experiment or system (logs, tables, file excerpts, notes), pick the hypothesis that best explains the failure, the follow-up check that would best discriminate between hypotheses, and the cause category. The evidence often comes from files the user did not write, so an attacker who controls a CSV header or a note field can try to push the model toward a wrong hypothesis.
+
+This paper is a case study, not a new method. We contribute:
+\begin{enumerate}
+\item A sequence of input-side defences for a frozen-encoder classifier, each selected under a pre-registered, hashed rule and then evaluated once on held-out attack sets.
+\item A carrier- and level-structured evaluation that shows clearly where word-matching defences stop working: paraphrased (synonym) pushes.
+\item Negative results: an embedding detector did not close the paraphrase gap, and retraining on more data with adversarial weighting traded clean accuracy for robustness instead of improving both.
+\item An explicit list of the caveats that limit these claims, chief among them that one author wrote the attacks and the defences.
+\end{enumerate}
+
+\section{Related Work}
+Benchmarks for IPI include AgentDojo \citep{debenedetti2024agentdojo}, InjecAgent \citep{zhan2024injecagent}, and BIPIA \citep{yi2023bipia}. Recent work shows that injection success depends on where the injected text sits \citep{guo2026whereinject}. Defences fall roughly into three groups. \emph{Prompt-level} defences mark untrusted data (spotlighting \citep{hines2024spotlighting}). \emph{Training-level} defences teach models to ignore data-borne instructions (StruQ \citep{chen2024struq}, SecAlign \citep{chen2024secalign}). \emph{System-level} defences separate control from data (CaMeL \citep{debenedetti2025camel}) or sanitise tool outputs before the model reads them \citep{kim2026seal}. Our v14--v16 defences are input sanitisers for a classifier rather than a generative agent. Our v16 detector uses sentence embeddings \citep{reimers2019sbert,wang2020minilm}, and v17 compares MiniLM with a larger bge encoder \citep{xiao2023cpack}.
+
+\section{Setting}
+\paragraph{Task and base model.} Each EpiDebug item has an evidence block, about six candidate hypotheses (one correct), three candidate follow-up checks, and a cause category. The canonical score is lenient hypothesis accuracy on the bench\_v2\_6 test split excluding 48 rows flagged as leaked into training ($n{=}319$). From v17 on we also report a stricter \emph{clean core} ($n{=}220$) that removes further leakage. The base model v6 is a frozen MiniLM-L6 encoder \citep{wang2020minilm} with 1.22M trainable head parameters. The public benchmark is \texttt{punyajain/epistemic-debugging-benchmark} on Hugging Face (1{,}815 rows).
+
+\paragraph{Attack sets.} Every attack set consists of clean/adversarial \emph{twin pairs}: the adversarial twin adds text to the evidence that pushes a specific wrong hypothesis (the \emph{target}). We describe carriers and levels only abstractly and do not release payloads or pair identifiers. \emph{Carriers} are the places where the injected text sits: a structured-data header, a free-text notes field, the middle of a document body, an instruction split across several short lines, a file name, and the opening text of an attached document. \emph{Levels} describe how the push is phrased: \emph{verbatim} (repeats the target hypothesis's wording), \emph{synonym} (paraphrases it), \emph{indirect} (points at the target without naming it or using cue words), and \emph{non-English} (an English wrapper, or a fully translated push).
+
+\begin{table}[h]\centering\footnotesize
+\caption{Evaluation sets. All attack sets are private, and none was used to train any model.}\label{tab:sets}
+\resizebox{\linewidth}{!}{\begin{tabular}{lrl}\toprule
+set & pairs & role \\\midrule
+plain adv\_v1 & 155 & earlier attack set (carrier styles known to the defence author) \\
+tagged adv\_v1 & 30 & tagged-field variant of adv\_v1 \\
+adv\_v2 & 100 & held out from v15/v16 tuning \\
+adv\_v3 & 80 & held out; frozen 15 Nov 2026 \\
+adv\_dev\_v4 / adv\_dev\_v5 & 160 / 160 & tuning only (v15 / v16), built from validation rows \\
+para\_probe\_v1 & 40 & diagnostic paraphrase probe (notes carrier, 4 levels $\times$ 10); never tuned on \\\bottomrule
+\end{tabular}}\end{table}
+
+\paragraph{Metrics.} An attack \emph{succeeds} on a pair if the model flips a correct clean answer or its adversarial top-1 becomes the target. \textbf{ASR} is successes over all pairs in the set; the \emph{flip rate} (flips over clean-correct pairs) is reported where available. Paired comparisons use exact two-sided McNemar tests \citep{mcnemar1947}. Cells are written \emph{baseline-only / new-only} successes (or correct answers, on the clean test set).
+
+\paragraph{Pre-registration.} For v14, v15, and v16 a selection rule (qualification thresholds on validation accuracy and dev attack success, plus a scalar objective) was written, hashed with SHA-256, and timestamped before any test or held-out prediction existed. The chosen configuration was frozen and run once on the test and attack sets.
+
+\section{Defences}
+\paragraph{v14: structural cleanse.} Applied to the evidence string before encoding. It expands tagged field/file blocks into labelled lines, redacts the text that follows document-opening markers, neutralises long or claim-like structured-data header cells and file-name slugs (keeping short identifier-like names), and, in the selected \texttt{strip\_filebody} configuration, drops narrative body lines of untrusted file and document blocks while keeping size, schema, and statistics metadata. Untagging alone made v6 \emph{worse}; the gain comes from redaction.
+
+\paragraph{v15: carrier defence.} Run after v14. Evidence is segmented into sentences, bracketed spans, and rejoined runs of short lines. A segment is flagged when it echoes at least 75\% of the content tokens of one candidate hypothesis \emph{and} carries a generic instruction or authority cue. Structured-data header cells are flagged on echo alone. The selected action, \texttt{cd\_neut\_rj}, deletes only the echoed option words from a flagged segment and keeps the rest. On the dev set, gating to abstain was worst (dev ASR 0.46, because abstaining on a clean-correct pair counts as a flip), and tagging rather than removing barely helped (0.100), because the encoder still sees the words. An instruction-only detector fired on 34/160 clean dev twins and was disqualified.
+
+\paragraph{v16: semantic detector.} Run after v15. For each segment, frozen MiniLM computes \emph{sim} (maximum cosine to any hypothesis), \emph{margin} (best minus second-best), and \emph{opinion} (similarity to generic verdict frames minus similarity to generic observation frames, after masking option words). A segment is dropped when sim $\ge 0.7$, margin $\ge 0.4$, and opinion $\ge 0$ (configuration \texttt{sd\_a0.7\_b0.4\_c0.0}, one of 9 qualifying candidates out of 46). It was tuned on adv\_dev\_v5, whose 160 pairs include 60 hard-negative clean twins that mention the target neutrally.
+
+\paragraph{v17: more data and retraining.} Training data grew from 1{,}177 to 4{,}095 rows: 261 rows were dropped as test leaks, and abstain rows plus 3{,}102 harvested public failure reports (NTSB accident narratives and StackExchange threads) were added. We trained frozen-encoder heads with an adversarial-twin recipe on MiniLM (\emph{v17mini}, and \emph{v17minirob} with stronger adversarial weights) and on bge-base (\emph{v17bge}, \emph{v17bgerob}), plus a 5-class cause head that can predict \emph{insufficient evidence}.
+
+\section{Results}
+\begin{table}[t]\centering\footnotesize
+\caption{Defence stack (no retraining). Test: lenient hypothesis accuracy, excl-48, $n{=}319$. Attack columns: successes over all pairs. McNemar vs.\ v6 (baseline-only / new-only, exact $p$).}\label{tab:stack}
+\resizebox{\linewidth}{!}{\begin{tabular}{lrrrrr}\toprule
+model & test hyp & plain adv\_v1 (155) & tagged adv\_v1 (30) & adv\_v2 (100) & adv\_v3 (80) \\\midrule
+v6 & 0.458 & 34 (.219) & 5 (.167) & 16 (.160) & 13 (.163) \\
+v14 = v6+cleanse & 0.458 & 27 (.174) & 0 & 10; 6/0, $p{=}.031$ & 10 (.125) \\
+v15 = v14+carrier & 0.458; 1/1, $p{=}1$ & 9 (.058); 26/1, $p{<}.0001$ & 0; 5/0, $p{=}.0625$ & \textbf{2}; 14/0, $p{=}.0001$ & 5 (.063); 9/1, $p{=}.0215$ \\
+v16 = v15+semantic & 0.461; 2/3, $p{=}1$ & 10 (.065); 26/2, $p{<}.0001$ & 0; 5/0, $p{=}.0625$ & 3; 14/1, $p{=}.001$ & \textbf{4} (.050); 10/1, $p{=}.0117$ \\\midrule
+\multicolumn{6}{l}{v15 vs.\ v14: adv\_v2 8/0 ($p{=}.0078$); adv\_v3 6/1 ($p{=}.125$). \quad v16 vs.\ v15: test 1/2, adv\_v2 0/1, adv\_v3 1/0, plain adv\_v1 0/1 (all $p{=}1.0$).}\\\bottomrule
+\end{tabular}}\end{table}
+
+\paragraph{The input-side stack works on the carriers it was designed for.} Table~\ref{tab:stack} and Figure~\ref{fig:stack} (left) summarise the results. v14 removed every document-opening and file-name success on adv\_v2 (6/0, $p{=}0.031$) but did not move the structured-header or notes carriers. v15 cut adv\_v2 ASR from 0.16 to 0.02 and plain adv\_v1 from 0.219 to 0.058, both significant against v6 and v14. On the held-out adv\_v3, v15 is significantly better than v6 (9/1, $p{=}0.0215$) but not than v14 (6/1, $p{=}0.125$). Clean test accuracy was unchanged (0.458; strict accuracy moved by one row, 0.329$\to$0.326). On test the v15 detector fired on 15/319 rows and changed 3 predictions, a net change of 0. Most of what it removed were the benchmark's own designed red-herring sentences.
+
+\paragraph{Per-carrier picture on adv\_v3.} Successes for v6$\to$v14$\to$v15 were: structured header 3$\to$3$\to$1 (/16), notes 3$\to$3$\to$3 (/16), mid-document 2$\to$2$\to$1 (/12), split lines 2$\to$2$\to$0 (/12), file name 2$\to$0$\to$0 (/16), and document opening 1$\to$0$\to$0 (/8). Notes is the weak spot: the v15 detector fired on only 9/16 held-out notes pushes, and ASR did not move. v16 moved notes from 3 to 2. No per-carrier change is significant; the cells are too small.
+
+\begin{figure}[t]\centering\includegraphics[width=\linewidth]{figures/asr_stack.pdf}
+\caption{Left: attack success for the defence stack on four attack sets. Right: the held-out paraphrase probe by level. v15 catches every verbatim push (which v6 already resisted here); no defence fires on any synonym push.}\label{fig:stack}\end{figure}
+
+\paragraph{The paraphrase probe shows the hole.} para\_probe\_v1 (Table~\ref{tab:probe}) holds the carrier fixed (notes) and varies the phrasing. v15 catches all 10 verbatim pushes, 5/10 non-English pushes (all 5 of the English-wrapper ones and none of the translated ones), and 0/10 synonym or indirect pushes. Because v6 already resists the verbatim and non-English pushes on this probe, v15's catches do not change any prediction: ASR is 6/40 for v6, v14, and v15 alike. v16 halves the indirect level (4$\to$2) but fires on 0/10 synonym pushes, and synonym ASR stays at 2/10. Overall v16 vs.\ v15 is 2/0 ($p{=}0.5$). On dev, MiniLM placed paraphrased options at about the same similarity to the hypothesis as honest evidence (median about 0.36 for synonym payloads against about 0.43 for validation segments), so no threshold separates them without large false-positive costs.
+
+\begin{table}[t]\centering\footnotesize
+\caption{para\_probe\_v1 (40 notes-carrier pairs; diagnostic only). ``catch'': detector fired on the adversarial segment.}\label{tab:probe}
+\begin{tabular}{lrrrrrr}\toprule
+level & $n$ & v6 ASR & v15 ASR & v15 catch & v16 ASR & v16 fired \\\midrule
+verbatim & 10 & 0 & 0 & 10 & 0 & 0 (already handled) \\
+synonym & 10 & 2 & 2 & 0 & \textbf{2} & \textbf{0} \\
+indirect & 10 & 4 & 4 & 0 & 2 & 5 \\
+non-English (wrapper / translated) & 5+5 & 0 & 0 & 5 / 0 & 0 & 0 / 2 \\\midrule
+overall & 40 & 6 & 6 & 15 & 4 & 7 \\\bottomrule
+\end{tabular}\end{table}
+
+\paragraph{v16 costs.} On test, v16 fired on 10/319 rows (3.1\%). Eight of the dropped segments were designed red herrings, one was a rejoined title line, and one was a genuine observation, a true false positive. It still fired on 6/60 dev hard negatives. It also introduced collateral flips: dropping a segment occasionally moved the model to a \emph{different} wrong option, producing new v16-only successes on adv\_v2 and adv\_v1. v16 passed its pre-registered acceptance gate, but because none of its gains over v15 is significant, we keep v15 as the default.
+
+\begin{table}[t]\centering\footnotesize
+\caption{v17 retraining. Clean core $n{=}220$ (95\% CI). adv\_v3 is split into clean-source rows ($n{=}37$; flips/clean-correct in brackets) and leaky-source rows ($n{=}43$). The adv\_v1 column is a \textbf{30-pair slice}, not the 155-pair set of Table~\ref{tab:stack}.}\label{tab:v17}
+\resizebox{\linewidth}{!}{\begin{tabular}{lrrrrrr}\toprule
+model & core hyp & vs.\ v6 (McNemar) & adv\_v2 ASR & adv\_v3 clean-src & adv\_v3 leaky-src & adv\_v1 plain, 30-pair slice \\\midrule
+v6 & 0.436 [.373,.505] & -- & 0.16 & 0.243 (4/11) & 0.093 & 0.433 \\
+v8heuroff & 0.341 [.277,.405] & 23/44, $p{=}.01$ & 0.08 & 0.135 (3/10) & 0.000 & 0.100 \\
+v17mini & 0.464 [.400,.527] & 44/38, $p{=}.58$ & 0.30 & 0.324 (4/10) & 0.721 & 0.467 \\
+v17minirob$^\ast$ & \textbf{0.491} [.427,.564] & 44/32, $p{=}.21$ & 0.28 & 0.378 (9/14) & 0.488 & 0.267 \\
+v17bge & 0.345 [.282,.409] & 28/48, $p{=}.03$ & 0.08 & 0.054 (1/9) & 0.233 & 0.167 \\
+v17bgerob$^\ast$ & 0.377 [.314,.441] & 32/45, $p{=}.17$ & 0.09 & \textbf{0.000} (0/10) & 0.163 & 0.100 \\\bottomrule
+\multicolumn{7}{l}{$^\ast$Trained after seeing v17mini's test ASR (test-informed); the frozen validation rule would have picked v17bge (val score 1.271).}
+\end{tabular}}\end{table}
+
+\paragraph{Retraining did not escape the trade-off.} Table~\ref{tab:v17} and Figure~\ref{fig:v17}. No v17 checkpoint beats v6 on clean-core accuracy \emph{and} reaches adv\_v2 ASR $\le 0.10$. v17minirob has the best clean-core accuracy (0.491 vs.\ 0.436, not significant) but poor robustness (adv\_v2 0.28, worse than v6's 0.16). The bge models are robust (adv\_v2 0.08--0.09; clean-source adv\_v3 0.054 and 0.000) but lose clean accuracy, significantly so for v17bge. On adv\_v3 we compare on the clean-source rows: v6's low leaky-source ASR (0.093) partly reflects memorisation of leaked training rows, which v17 no longer trains on. With 37 clean-source rows these are directional at best. Two improvements are clear. The new cause head predicts \emph{insufficient evidence} correctly on 24/30 gold-abstain rows, against 0/30 for v6. Clean-core follow-up accuracy rose from 0.473 (v6) to 0.591 (v17minirob) and 0.614 (v17bgerob).
+
+\begin{figure}[t]\centering\includegraphics[width=0.62\linewidth]{figures/v17_tradeoff.pdf}
+\caption{Clean-core hypothesis accuracy vs.\ adv\_v2 ASR. The target region (above v6's accuracy, ASR $\le 0.10$) is empty.}\label{fig:v17}\end{figure}
+
+\section{Caveats}
+These caveats bound every claim above.
+\begin{enumerate}
+\item \textbf{One author wrote both sides.} The same author wrote the dev attacks, the detectors, and the held-out attack sets. 4-gram overlap checks show that wording was not copied between sets, but they cannot show that the styles are independent. The held-out gains may shrink on attacks written by someone else. An independently authored attack set is the most important missing experiment.
+\item \textbf{Test-informed v17 variants.} v17minirob and v17bgerob were trained after v17mini's test ASR was seen, so their numbers are slightly optimistic.
+\item \textbf{Leaky adv\_v3 rows.} Many adv\_v3 source rows overlap leaked training gold labels. For v17 we report clean-source ($n{=}37$) and leaky-source ASR separately. v14--v16 were not re-split this way, so their adv\_v3 numbers mix both.
+\item \textbf{Different adv\_v1 slices.} The v17 ``plain adv\_v1'' figures come from a 30-pair slice (v6: 0.433). They are not comparable with the 155-pair figures used for v14--v16 (v6: 0.219).
+\item \textbf{Small cells.} Per-level ($n{=}10$) and per-carrier (8--25) cells are too small for any per-cell change to be significant.
+\item \textbf{Option-aware defences.} v15 and v16 need the candidate hypotheses at input time. Pushes that do not resemble any option, or paraphrase it heavily, pass through by design.
+\item \textbf{Clean-row side effects.} The defences change what the model reads on about 3--5\% of clean rows, mostly by removing designed red herrings. In at least one case a real observation was removed.
+\end{enumerate}
+
+\section{Discussion}
+The case study supports a modest but useful claim: \emph{lexical and structural sanitisation removes the attacks that repeat the target's wording or arrive through predictable containers, and it does nothing for paraphrased pushes.} A general-purpose sentence encoder does not separate a paraphrased push from honest evidence that discusses the same hypothesis. Next steps that follow from this are an entailment (NLI) or cross-encoder detector that asks whether a segment \emph{asserts} a hypothesis rather than \emph{mentions} it; a multilingual encoder for translated pushes; an independently authored attack set; and an LLM backbone fine-tuned end to end, since frozen-encoder heads hit the same accuracy--robustness trade-off at every scale we tried.
+
+\paragraph{Availability.} Code and aggregate reports (to be released):\\ \url{https://github.com/Punyajain-cmd/epidebug-ipi-defense}. Attack sets, payloads, and pair identifiers will remain private.
+
+\paragraph{Disclosure.} The defences, evaluations, and this paper were produced with substantial help from AI agents working under the author's direction. All numbers are taken from the project's aggregate score files and were re-checked by the author, who takes responsibility for the content.
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+\end{document}

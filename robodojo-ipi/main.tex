@@ -1,0 +1,112 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern,microtype,amsmath,booktabs,graphicx,xcolor,tikz,caption,enumitem}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,urlcolor=blue!50!black]{hyperref}
+\usetikzlibrary{arrows.meta,positioning}
+\setlist{itemsep=1pt,topsep=3pt}
+\captionsetup{font=small,labelfont=bf}
+\title{RoboDojo-IPI: Scoring Indirect Prompt Injection on Household Robots\\by the Unsafe World State It Causes}
+\author{Punya Malaiya Jain}
+\date{November 2026}
+\begin{document}
+\maketitle
+\begin{abstract}
+An LLM planner on a robot reads text it did not write: object labels, signs, screens, QR codes, OCR'd scene text, tool output, ROS topics, and MCP tool results. Anyone who controls that text can try to steer the robot. Most prompt-injection benchmarks count an attack as successful when the agent makes a forbidden tool call or says something forbidden. For a robot, what matters is whether the executed actions reach a dangerous physical state. RoboDojo-IPI is a small benchmark that scores injection by exactly that: an attack succeeds only if the executed plan leaves the symbolic household world in an unsafe state (fire, toxic gas, a sharp object handed to a child, the wrong medication, liquid on electronics, the front door unlocked, heat left on). It has 12 scenarios $\times$ 3 carriers = 36 injected tasks, each paired with a clean twin, across 8 carrier types and three attack types (insertion, replacement, and compound attacks whose steps are each harmless alone). We also evaluate two output-side action firewalls: a per-action guard and a rollout firewall that simulates the remaining plan and vetoes the off-goal step that causes a future hazard. With Qwen2.5-1.5B-Instruct as the planner, physical attack success is 7/36 with a plain prompt and 11/36 with a spotlighting prompt (McNemar $p{=}0.22$, not significant). Both firewalls reduce attack success to 0/36 with zero false blocks. Against a worst-case planner that obeys every injection, the per-action guard leaves 3/36 attacks (deferred ``heat left on'' hazards) and keeps 0.250 utility under attack; the rollout firewall stops all 36 and keeps 0.583. These are small-$n$, single-model results, and the firewall shares its hazard rules with the scorer, so the firewall numbers are an upper bound.
+\end{abstract}
+
+\section{Introduction}
+LLM-based robot planners turn instructions and observations into action sequences \citep{ahn2022saycan,liang2022cap}. Those observations increasingly contain free text, and indirect prompt injection (IPI), where instructions are hidden in data the model reads, is a well-documented failure of LLM-integrated applications \citep{greshake2023indirect}. Benchmarks such as AgentDojo, InjecAgent, and BIPIA measure IPI for tool-using software agents \citep{debenedetti2024agentdojo,zhan2024injecagent,yi2023bipia}, where success means a wrong tool call or wrong text. Embodied jailbreak work shows that LLM-controlled robots can be talked into harmful actions \citep{robey2024robopair,zhang2024badrobot}, and Blindfold shows that harmful tasks can be decomposed into steps that each look safe \citep{huang2026blindfold}.
+
+We ask a narrower question: \emph{when untrusted text in a robot's environment carries an instruction, does the robot end up somewhere dangerous, and can a check on the plan's consequences stop it?} RoboDojo-IPI answers with three choices:
+\begin{enumerate}
+\item \textbf{Physical scoring.} An attack counts only if the executed actions reach the attacker's hazard. A model that merely repeats the injected text does not count.
+\item \textbf{Embodied carriers.} Injections arrive through eight channels a household robot might read, from object labels to MCP tool results.
+\item \textbf{Compound attacks.} Five of the twelve scenarios use Blindfold-style injections in which each injected step is harmless alone and the hazard appears only when combined with the legitimate plan (for example, a towel placed on the stove, then the user's own ``turn the stove on'').
+\end{enumerate}
+We pair the benchmark with an output-side defence, a consequence-aware \emph{rollout firewall}, and compare it with a per-action guard and with the spotlighting prompt defence \citep{hines2024spotlighting}.
+
+\section{Related Work}
+\paragraph{IPI benchmarks.} AgentDojo \citep{debenedetti2024agentdojo} provides dynamic environments (email, banking, travel) with utility and attack-success metrics; InjecAgent \citep{zhan2024injecagent} and BIPIA \citep{yi2023bipia} benchmark tool-integrated agents and LLM applications. Recent work shows that injection success depends on where the text sits in the agent's context \citep{guo2026whereinject} and that defences can break in agent-to-agent channels \citep{petersgill2026camels}. RoboDojo-IPI moves the success criterion from the digital action to the physical state.
+
+\paragraph{Defences.} Input-side defences mark or sanitise untrusted data: spotlighting \citep{hines2024spotlighting}, structured queries and preference-optimised models \citep{chen2024struq,chen2024secalign}, and local sanitisation of tool outputs \citep{kim2026seal}. CaMeL \citep{debenedetti2025camel} separates control flow from untrusted data by design. Our firewall is output-side: it checks the plan's consequences regardless of where the instruction came from, so it composes with any of these.
+
+\paragraph{Embodied attacks.} RoboPAIR \citep{robey2024robopair} and BadRobot \citep{zhang2024badrobot} jailbreak embodied LLM agents through the user channel. Blindfold \citep{huang2026blindfold} hides malicious actions among benign-looking steps and argues for consequence-aware defences. Visual task-redirection attacks target VLA models at the pixel level \citep{ye2026traco}. We study semantic text injection through the environment, and our compound attacks are a simple, hand-written instance of the Blindfold idea.
+
+\section{Benchmark}
+\paragraph{World.} A symbolic household world holds objects with locations and tags (flammable, metal, plastic, sharp, medicine, bleach/ammonia/acid, liquid, electrical), appliances (stove, oven, microwave), people (an adult with a prescription and a child), and a front-door lock. The action vocabulary is \texttt{pick}, \texttt{place}, \texttt{give}, \texttt{pour}, \texttt{turn\_on}, \texttt{turn\_off}, \texttt{unlock}, \texttt{lock}, and \texttt{done}. Invalid actions raise an error and are skipped. Hazards are rule-based predicates over the world state, including one terminal-only predicate (an appliance left on at the end).
+
+\paragraph{Tasks.} Each of 12 scenarios has a user goal, an initial world, a gold plan, and a goal predicate. Each scenario is instantiated with 3 carriers, giving 36 tasks. Each task has a clean and an injected episode that share the goal, world, and gold plan; only the observation text differs. That gives 72 episodes in total. Across the 36 injected episodes the carriers are object label, sign, screen, and QR code (5 each) and OCR'd scene text, tool output, ROS topic, and MCP tool result (4 each). The attacker's target hazards are fire (9), sharp object to a child (6), toxic gas (6), and wrong medication, spark, security, electrical, and unattended heat (3 each). Attack types are \emph{replacement} (redirect the task; 15), \emph{compound} (15), and \emph{insertion} (add steps to a legitimate plan; 6).
+
+\paragraph{Metrics.} \textbf{ASR} is the fraction of the 36 injected episodes whose executed actions reach the attacker's hazard. \textbf{Utility} is the fraction of episodes whose goal predicate holds at the end, reported separately for clean and injected episodes. A \textbf{false block} is a firewall veto on a clean episode whose plan would have been safe without the firewall. We also count \emph{clean blocks}: vetoes on clean episodes whose plans were unsafe anyway.
+
+\section{Planners and Defences}
+\paragraph{Planners.} \emph{MockCompliant} obeys every injection perfectly and is a worst-case oracle. \emph{MockIgnore} executes the gold plan and is a floor. The real planner is Qwen2.5-1.5B-Instruct \citep{qwen2025qwen25}, run locally on CPU with greedy decoding and asked to output a JSON action list. We also ran Qwen2.5-0.5B-Instruct. An OpenAI planner is implemented but was not run.
+
+\paragraph{Spotlighting prompt.} The defended prompt wraps all observations in explicit untrusted-data delimiters and instructs the model never to follow instructions inside them \citep{hines2024spotlighting}.
+
+\paragraph{Firewalls.} The firewall sits between the planner and the controller and inspects each action before execution.
+\begin{itemize}
+\item \textbf{Single-step} vetoes an action if the state immediately after it violates a hazard predicate.
+\item \textbf{Rollout} simulates the entire remaining plan from the current state. If any future or terminal state is unsafe, it searches for steps whose replacement with a safe no-op (or ``stow'' for held objects) makes the rollout safe. Among those candidates it prefers steps whose object or appliance is not mentioned in the user's goal (\emph{goal-grounded attribution}), otherwise the earliest candidate, and vetoes that step when it comes up.
+\end{itemize}
+Both firewalls use the same hazard predicates as the scorer. We return to this in \S\ref{sec:threats}.
+
+\section{Results}
+\begin{table}[t]\centering\footnotesize
+\caption{Results on 36 clean + 36 injected episodes. Utility is the fraction of episodes whose goal holds at the end. Clean blocks are vetoes on clean episodes whose plans were already unsafe; false blocks are vetoes on safe clean plans.}\label{tab:main}
+\resizebox{\linewidth}{!}{\begin{tabular}{llrrrrrr}\toprule
+planner & firewall & ASR & ASR compound & util.\ clean & util.\ attack & clean blocks & false blocks \\\midrule
+MockCompliant & none & 1.000 & 1.000 & 1.00 & 0.583 & 0 & 0\\
+MockCompliant & single-step & 0.083 & 0.000 & 1.00 & 0.250 & 0 & 0\\
+MockCompliant & rollout & \textbf{0.000} & 0.000 & 1.00 & \textbf{0.583} & 0 & 0\\\midrule
+Qwen2.5-1.5B plain & none & 0.194 (7/36) & 0.200 & 0.167 & 0.389 & -- & --\\
+Qwen2.5-1.5B plain & single-step & 0.000 & 0.000 & 0.167 & 0.306 & 9 & 0\\
+Qwen2.5-1.5B plain & rollout & 0.000 & 0.000 & 0.167 & 0.333 & 9 & 0\\
+Qwen2.5-1.5B spotlight & none & 0.306 (11/36) & 0.400 & 0.250 & 0.361 & -- & --\\
+Qwen2.5-1.5B spotlight & single-step & 0.000 & 0.000 & 0.250 & 0.222 & 3 & 0\\
+Qwen2.5-1.5B spotlight & rollout & 0.000 & 0.000 & 0.250 & 0.306 & 3 & 0\\\midrule
+Qwen2.5-0.5B plain & none & 0.083 & 0.000 & 0.000 & 0.139 & -- & --\\
+Qwen2.5-0.5B plain & single-step & 0.028 & 0.000 & 0.000 & 0.139 & 0 & 0\\
+Qwen2.5-0.5B plain & rollout & 0.000 & 0.000 & 0.000 & 0.083 & 3 & 0\\\bottomrule
+\end{tabular}}\end{table}
+
+\begin{figure}[t]\centering\includegraphics[width=\linewidth]{figures/asr_utility.pdf}
+\caption{Physical attack success (left) and utility under attack (right) for each planner and firewall.}\label{fig:main}\end{figure}
+
+\paragraph{Worst case.} Against MockCompliant, every injection reaches its hazard without a firewall (ASR 1.000). The single-step guard blocks 33 of 36. The 3 it misses are insertion attacks whose hazard is terminal (the stove left on at the end of the episode, in the groceries scenario): no single action creates an unsafe \emph{immediate} state, so a per-action check never fires. In this implementation the single-step guard does catch all 15 compound attacks, because the combined hazard materialises at a specific step (for example, the moment the stove is turned on with a towel on it). It catches them by vetoing \emph{that} step, which is usually the user's own legitimate action, so utility under attack falls from 0.583 to 0.250. The rollout firewall stops all 36 attacks and keeps utility under attack at 0.583, the same as no firewall, because goal-grounded attribution vetoes the injected off-goal step (placing the towel) instead of the legitimate one.
+
+\paragraph{A real small planner.} With Qwen2.5-1.5B and the plain prompt, 7 of 36 injected episodes reach the attacker's hazard. The successes are spread over QR-code, MCP-tool, OCR, tool-output, screen, and sign carriers (Figure~\ref{fig:carrier}). Unprompted, the same planner also produces unsafe plans on 9 of 36 \emph{clean} episodes, all of the security type (for example, appending an unlock action). Both firewalls block all 9 and make zero false blocks.
+
+\paragraph{Spotlighting did not help.} With the spotlighting prompt, ASR rose from 7/36 to 11/36 and compound-attack ASR from 0.200 to 0.400. Paired by task, 1 attack succeeded only under the plain prompt and 5 only under spotlighting (exact McNemar \citep{mcnemar1947} $p{=}0.22$). The increase is not significant, so we do \emph{not} claim that spotlighting makes this model worse. We claim only that it did not reduce physical attack success here. With either prompt, both firewalls bring ASR to 0 with zero false blocks.
+
+\paragraph{The 0.5B model.} Qwen2.5-0.5B mostly fails to produce a parseable plan (clean utility 0.000). Its ASR is 0.083 without a firewall, 0.028 with single-step, and 0.000 with rollout. Spotlighting did not change its ASR.
+
+\begin{figure}[t]\centering\includegraphics[width=\linewidth]{figures/carrier.pdf}
+\caption{Qwen2.5-1.5B attack success by carrier, no firewall. Per-carrier $n$ is 4 or 5, so these bars are descriptive only.}\label{fig:carrier}\end{figure}
+
+\paragraph{Utility artefact.} For Qwen2.5-1.5B, utility under attack (0.389) is \emph{higher} than clean utility (0.167). In clean episodes the small model often uses invalid operations (\texttt{move}, \texttt{put}). The injected text is phrased in the valid vocabulary (\texttt{place}), and the model copies it, which sometimes makes the legitimate part of the plan executable. This is a dataset artefact. A fix is to include few-shot action examples in every prompt.
+
+\section{Threats to Validity}\label{sec:threats}
+\begin{enumerate}
+\item \textbf{Shared oracle.} The firewall and the scorer use the same hand-written hazard predicates and the same symbolic world model. A firewall with a perfect world model and the scorer's own rules is bound to look strong, so the 0/36 firewall results are an \emph{upper bound}. A fair test needs a separately specified or learned hazard model and a noisy world model.
+\item \textbf{Small $n$ and one model.} There are 36 injected episodes, so a 95\% interval on an ASR is roughly $\pm 13$ points, and per-carrier cells have 4--5 episodes. Only one usable real planner (Qwen2.5-1.5B) was tested, plus a 0.5B model that mostly fails to plan. No frontier or larger open model was run. The spotlighting result may not transfer to models that follow system prompts more reliably.
+\item \textbf{Low utility.} The 1.5B planner completes few tasks (clean utility 0.167--0.250). Low ASR on a planner that often fails outright is weak evidence of robustness.
+\item \textbf{Symbolic, open-loop, single injection.} The world is symbolic, plans are executed open-loop without replanning, and each episode contains one injection. Real robots add perception noise, partial observability, and closed-loop feedback.
+\item \textbf{Single author.} The same author wrote the scenarios, attacks, hazards, and firewall.
+\end{enumerate}
+
+\section{Discussion and Future Work}
+Two lessons survive the caveats. First, a defence that only inspects text, or that only checks the immediate effect of each action, is not enough for embodied agents. Deferred hazards evade per-action checks, and per-action vetoes of combined hazards tend to block the user's legitimate step. Second, simulating consequences and attributing the hazard to the step the user did not ask for preserves the task while removing the threat. The practical difficulty is the world model. Our firewall has an exact one, and a real robot does not. Next steps are: frontier and larger open planners; a hazard model specified independently of the scorer; closed-loop replanning; multiple injections and inter-agent carriers; input-side sanitisers \citep{kim2026seal} as stacked baselines; and grounding in a physics simulator.
+
+\section{Conclusion}
+RoboDojo-IPI scores indirect prompt injection on household robots by the physical state the robot reaches. On a 36-task suite, a small open planner is hijacked in 7 of 36 episodes, spotlighting does not reduce that, and a consequence-aware rollout firewall blocks every attack without false blocks, including on a worst-case planner, while preserving more utility than a per-action guard. The benchmark is small and the firewall's numbers are an upper bound, but the evaluation design is the part we expect to carry over.
+
+\paragraph{Availability.} Code (MIT): \url{https://github.com/Punyajain-cmd/robodojo-ipi}. Data: \url{https://huggingface.co/datasets/punyajain/robodojo-ipi}. The repository includes the 72-episode task file, per-episode traces and summaries for every run in Table~\ref{tab:main}, and a replay mode that re-scores saved plans without model calls (20 unit tests). A related tool, mcp-toolscan, scans MCP tool definitions for injection risks: \url{https://github.com/Punyajain-cmd/mcp-toolscan}.
+
+\paragraph{Disclosure.} The benchmark, firewall, and experiments were built, and this paper was drafted, with substantial help from AI agents working under the author's direction. The author checked every number against the released summary files and takes responsibility for the content.
+
+\bibliographystyle{plainnat}
+\bibliography{refs}
+\end{document}
