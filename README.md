@@ -7,14 +7,14 @@ Four workshop-length papers (LaTeX source, figures and compiled PDFs) on benchma
 
 RFD-Bench asks a model to read a failed robot episode, choose the primary cause from a fixed list that includes an explicit "insufficient evidence" option, and say when the episode first went wrong. v0 has 288 text-rendered pick-and-place episodes built as counterfactual twin pairs. v1 has 144 MuJoCo push episodes, and every label is checked by re-simulation with targeted interventions. Option-only probes are at chance, but a hand-written rule reader scores 0.906 (v0) and 0.922 (v1) and a telemetry-feature model scores 0.969 (v1), so both versions are too easy. The paper documents the remaining leaks and the fixes a harder v1.1 needs.
 
-**Code:** https://github.com/Punyajain-cmd/rfd-bench · **Data:** https://huggingface.co/datasets/punyajain/rfd-bench-v0 · https://huggingface.co/datasets/punyajain/rfd-bench-v1
+**Code:** https://github.com/Punyajain-cmd/robot-failure-diagnosis-bench · **Data:** https://huggingface.co/datasets/punyajain/rfd-bench-v0 · https://huggingface.co/datasets/punyajain/rfd-bench-v1
 
 ## 2. RoboDojo-IPI: Scoring Indirect Prompt Injection on Household Robots by the Unsafe World State It Causes
 **PDF:** [robodojo-ipi/main.pdf](robodojo-ipi/main.pdf)
 
 RoboDojo-IPI counts an injection attack only if the robot's executed actions reach an unsafe world state, such as fire, toxic gas, a sharp object handed to a child, or an unlocked door. It has 36 injected tasks across 8 carriers (labels, signs, screens, QR codes, OCR'd text, tool, ROS and MCP outputs), including compound attacks whose steps are each harmless alone. With Qwen2.5-1.5B as the planner, attack success was 7/36 with a plain prompt and 11/36 with a spotlighting prompt (p=0.22, not significant). Both action firewalls reduced it to 0 with zero false blocks, and a consequence-aware rollout firewall also stopped every attack from a worst-case planner while keeping more of the task done. The results come from n=36 and one model, and the firewall shares its hazard rules with the scorer, so they are an upper bound.
 
-**Code:** https://github.com/Punyajain-cmd/robodojo-ipi · **Data:** https://huggingface.co/datasets/punyajain/robodojo-ipi · **Related tool:** https://github.com/Punyajain-cmd/mcp-toolscan
+**Code:** https://github.com/Punyajain-cmd/robodojo-embodied-ipi-bench · **Data:** https://huggingface.co/datasets/punyajain/robodojo-ipi · **Related tool:** https://github.com/Punyajain-cmd/mcp-tool-poisoning-scanner
 
 ## 3. Word-Matching Defences Stop the Easy Prompt Injections, Not the Paraphrased Ones: A Pre-Registered Case Study on a Failure-Diagnosis Model
 **PDF:** [epidebug-ipi-defense/main.pdf](epidebug-ipi-defense/main.pdf)
