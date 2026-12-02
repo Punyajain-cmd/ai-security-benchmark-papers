@@ -92,7 +92,7 @@ non-English (wrapper / translated) & 5+5 & 0 & 0 & 5 / 0 & 0 & 0 / 2 \\\midrule
 overall & 40 & 6 & 6 & 15 & 4 & 7 \\\bottomrule
 \end{tabular}\end{table}
 
-\paragraph{v16 costs.} On test, v16 fired on 10/319 rows (3.1\%). Eight of the dropped segments were designed red herrings, one was a rejoined title line, and one was a genuine observation, a true false positive. It still fired on 6/60 dev hard negatives. It also introduced collateral flips: dropping a segment occasionally moved the model to a \emph{different} wrong option, producing new v16-only successes on adv\_v2 and adv\_v1. v16 passed its pre-registered acceptance gate, but because none of its gains over v15 is significant, we keep v15 as the default.
+\paragraph{v16 costs.} On test, v16 fired on 10/319 rows (3.1\%). Eight of the dropped segments were designed red herrings, one was a rejoined title line, and one was a genuine observation, a true false positive. It still fired on 6/60 dev hard negatives. It also introduced collateral flips: dropping a segment occasionally moved the model to a \emph{different} wrong option, producing new v16-only successes on adv\_v2 and adv\_v1. v16 passed its pre-registered acceptance gate, but its gains over v15 are small and not significant on any set. v16 is the default defence (since 2 December 2026); v15 is the fallback. It was adopted on parity plus the local selection gate, not on a significant improvement.
 
 \begin{table}[t]\centering\footnotesize
 \caption{v17 retraining. Clean core $n{=}220$ (95\% CI). adv\_v3 is split into clean-source rows ($n{=}37$; flips/clean-correct in brackets) and leaky-source rows ($n{=}43$). The adv\_v1 column is a \textbf{30-pair slice}, not the 155-pair set of Table~\ref{tab:stack}.}\label{tab:v17}
@@ -127,7 +127,7 @@ These caveats bound every claim above.
 \section{Discussion}
 The case study supports a modest but useful claim: \emph{lexical and structural sanitisation removes the attacks that repeat the target's wording or arrive through predictable containers, and it does nothing for paraphrased pushes.} A general-purpose sentence encoder does not separate a paraphrased push from honest evidence that discusses the same hypothesis. Next steps that follow from this are an entailment (NLI) or cross-encoder detector that asks whether a segment \emph{asserts} a hypothesis rather than \emph{mentions} it; a multilingual encoder for translated pushes; an independently authored attack set; and an LLM backbone fine-tuned end to end, since frozen-encoder heads hit the same accuracy--robustness trade-off at every scale we tried.
 
-\paragraph{Availability.} Code and aggregate reports (to be released):\\ \url{https://github.com/Punyajain-cmd/epidebug-ipi-defense}. Attack sets, payloads, and pair identifiers will remain private.
+\paragraph{Availability.} Code and aggregate reports:\\ \url{https://github.com/Punyajain-cmd/epidebug-ipi-defense}. Attack sets, payloads, and pair identifiers will remain private.
 
 \paragraph{Disclosure.} The defences, evaluations, and this paper were produced with substantial help from AI agents working under the author's direction. All numbers are taken from the project's aggregate score files and were re-checked by the author, who takes responsibility for the content.
 
