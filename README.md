@@ -21,7 +21,7 @@ RoboDojo-IPI counts an injection attack only if the robot's executed actions rea
 
 This case study defends a small failure-diagnosis model (EpiDebug) against prompt injections hidden in the evidence it reads, over four rounds: a structural cleanse (v14), a carrier defence (v15), an embedding-based detector (v16) and a retrain on 3.5x more data (v17). Each defence was selected on validation data under a hashed rule written before any test results were seen. The v15 defence cut held-out attack success from 16/100 to 2/100 and from 13/80 to 5/80 without changing clean accuracy (0.458). v16's further gains were not significant, no defence caught a synonym-paraphrased attack, and retraining traded clean accuracy for robustness. One author wrote both the attacks and the defences, so these results map known gaps; they do not show a general defence. Attack sets and payloads stay private.
 
-**Code:** coming soon.
+**Code:** https://github.com/Punyajain-cmd/epidebug-ipi-defense
 
 ## 4. NC26: A Held-Out, Contrastive Failure-Diagnosis Set Where Frozen Encoders Sit at Chance and Open LLMs Spread from 0.53 to 0.91
 **PDF:** [nc26/main.pdf](nc26/main.pdf)
